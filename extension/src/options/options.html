@@ -113,6 +113,14 @@
         </label>
       </div>
       <div class="field">
+        <label>AI 送检期间预遮罩</label>
+        <label class="switch">
+          <input type="checkbox" id="aiPremask" />
+          <span class="slider"></span>
+        </label>
+      </div>
+      <p class="hint" style="margin-top:-10px;">开启后，文本送检 AI 期间会先盖一层「检查中」遮罩，判定完成后再替换为正式结果，避免剧透先显示后被遮。</p>
+      <div class="field">
         <label>Base URL</label>
         <input id="aiBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" />
       </div>
@@ -146,9 +154,16 @@
           <button id="resetStatsBtn" class="ghost danger">清零统计</button>
         </div>
       </div>
+      <div class="field">
+        <label>AI 判定日志（最近 50 条）</label>
+        <div class="btn-group">
+          <button id="clearLogsBtn" class="ghost danger">清空日志</button>
+        </div>
+      </div>
+      <div id="aiLogs" class="ai-logs"></div>
     </section>
 
-    <footer class="foot">FaychiAI v0.2.0 · 本地运行，内容不外传（除开启 AI 语义识别时按需送检）</footer>
+    <footer class="foot">FaychiAI v0.3.0 · 本地运行，内容不外传（除开启 AI 语义识别时按需送检）</footer>
   </div>
 
   <script src="../shared/constants.js"></script>

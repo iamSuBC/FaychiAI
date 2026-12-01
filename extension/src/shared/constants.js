@@ -5,7 +5,8 @@
 
   F.KEYS = {
     SETTINGS: 'faychi_settings',
-    STATS: 'faychi_stats'
+    STATS: 'faychi_stats',
+    AI_LOGS: 'faychi_ai_logs'
   };
 
   // 屏蔽强度
@@ -57,7 +58,8 @@
       enabled: false,
       baseUrl: 'https://api.deepseek.com/v1',
       apiKey: '',
-      model: 'deepseek-chat'
+      model: 'deepseek-chat',
+      premask: false
     }
   };
 

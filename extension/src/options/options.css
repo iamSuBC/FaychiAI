@@ -152,3 +152,31 @@ button.ghost.danger:hover { background: #fee2e2; }
 .chip .x { font-size: 14px; line-height: 1; opacity: .8; }
 .chip .x:hover { opacity: 1; }
 .chips-empty { color: #94a3b8; font-size: 12.5px; }
+
+/* AI 判定日志 */
+.ai-logs {
+  display: flex; flex-direction: column; gap: 8px;
+  max-height: 360px; overflow-y: auto;
+  margin-top: -6px;
+}
+.ai-logs-empty {
+  color: #94a3b8; font-size: 12.5px; line-height: 1.6;
+  padding: 14px; border: 1px dashed #e2e8f0; border-radius: 8px;
+}
+.log-item {
+  padding: 8px 10px; border: 1px solid #f1f5f9; border-radius: 8px;
+  background: #fafbfc;
+}
+.log-item.hit { border-color: #fecaca; background: #fef6f6; }
+.log-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.log-badge {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  background: #f1f5f9; color: #64748b; flex-shrink: 0;
+}
+.log-badge.on { background: #fee2e2; color: #dc2626; }
+.log-meta { font-size: 11.5px; color: #94a3b8; white-space: nowrap; }
+.log-text {
+  font-size: 12.5px; color: #334155; line-height: 1.5; margin-top: 4px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; word-break: break-all;
+}

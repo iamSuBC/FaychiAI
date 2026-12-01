@@ -13,21 +13,27 @@
     'ABBR', 'CITE', 'Q', 'TIME', 'FONT', 'SUB', 'SUP', 'BDI', 'BDO'
   ]);
   const MAX_SCAN_NODES = 12000;
-  const MAX_AI_BATCH = 50;
+  const MAX_AI_BATCH = 24;
   const MAX_AI_CANDIDATES = 500;
 
   let settings = null;
   let keywordRules = [];
   let regexRules = [];
   let aiRules = [];
+  let aiGen = 0; // 设置变更代数，用于丢弃过期的 AI 结果
   let scanning = false;
   let observer = null;
   let moQueue = [];
   let moTimer = null;
   let statTimer = null;
+  let flushingAI = false;
 
   const maskedEls = new Set();
-  const aiCache = new Map();
+  const aiCache = new Map();    // 文本全文 -> strength|null（仅本页 L1 缓存）
+  const aiInflight = new Map(); // 文本全文 -> { els, gen }，排队或在途的请求（并发去重）
+  const aiQueue = [];           // 待送检微批队列
+  let aiFlushTimer = null;
+  const pendingEls = new Set(); // AI 送检期间被预遮罩的元素
 
   boot();
 
@@ -86,6 +92,8 @@
     chrome.storage.onChanged.addListener(function (changes, area) {
       if (area !== 'local' || !changes[F.KEYS.SETTINGS]) return;
       settings = Storage.mergeDefaults(changes[F.KEYS.SETTINGS].newValue);
+      aiGen++;               // 规则已变，过期的 AI 结果直接丢弃
+      aiQueue.length = 0;
       compile();
       refresh();
     });
@@ -146,7 +154,7 @@
         }
       }
 
-      if (aiCandidates.length) runAI(aiCandidates);
+      if (aiCandidates.length) enqueueAI(aiCandidates);
     } finally {
       scanning = false;
     }
@@ -184,71 +192,145 @@
 
   // ---------- AI 语义识别 ----------
 
-  function aiKey(text) {
-    let h = 0;
-    for (let i = 0; i < text.length; i++) {
-      h = (h * 31 + text.charCodeAt(i)) | 0;
-    }
-    return h + ':' + text.slice(0, 24);
-  }
-
-  async function runAI(candidates) {
-    if (!settings.ai || !settings.ai.enabled || !settings.ai.apiKey) return;
-
-    const groups = new Map();
-    for (let i = 0; i < candidates.length; i++) {
-      const c = candidates[i];
-      if (!groups.has(c.text)) groups.set(c.text, []);
-      groups.get(c.text).push(c.target);
-    }
-
-    const texts = Array.from(groups.keys());
-    const pending = [];
-    const decided = new Map();
-
-    texts.forEach(function (t) {
-      const k = aiKey(t);
-      if (aiCache.has(k)) decided.set(t, aiCache.get(k));
-      else pending.push(t);
-    });
-
-    const rulesPayload = aiRules.map(function (r) {
+  function rulesPayload() {
+    return aiRules.map(function (r) {
       return { pattern: r.pattern, aliases: r.aliases, strength: r.strength };
     });
+  }
 
-    for (let i = 0; i < pending.length; i += MAX_AI_BATCH) {
-      const chunk = pending.slice(i, i + MAX_AI_BATCH);
-      const resp = await sendMessage({
-        type: 'ai-classify',
-        texts: chunk,
-        rules: rulesPayload,
-        ai: settings.ai
-      });
-      const matched = (resp && resp.matched) || [];
-      const order = { light: 0, medium: 1, heavy: 2 };
-      const hitMap = new Map();
-      matched.forEach(function (m) {
-        if (!m || !Number.isInteger(m.idx)) return;
-        const cur = hitMap.get(m.idx);
-        const s = m.strength || settings.defaultStrength;
-        if (!cur || order[s] > order[cur]) hitMap.set(m.idx, s);
-      });
-      chunk.forEach(function (t, localIdx) {
-        const strength = hitMap.get(localIdx) || null;
-        aiCache.set(aiKey(t), strength);
-        decided.set(t, strength);
-      });
+  // 候选入队：L1 命中直接应用；在途请求挂靠去重；其余进微批队列 + 预遮罩
+  function enqueueAI(candidates) {
+    if (!settings.ai || !settings.ai.enabled || !settings.ai.apiKey) return;
+    if (!aiRules.length) return;
+
+    const decided = [];
+
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      if (aiCache.has(c.text)) {
+        decided.push({ el: c.target, strength: aiCache.get(c.text) });
+        continue;
+      }
+      let entry = aiInflight.get(c.text);
+      if (entry) {
+        // 相同文本已排队或在途：挂靠到现有请求，避免重复送检
+        entry.els.push(c.target);
+        preMask(c.target);
+        continue;
+      }
+      aiInflight.set(c.text, { els: [c.target], gen: aiGen });
+      preMask(c.target);
+      aiQueue.push({ text: c.text });
     }
 
-    decided.forEach(function (strength, text) {
-      if (!strength) return;
-      const targets = groups.get(text) || [];
-      targets.forEach(function (el) {
-        if (el && el.isConnected && !el.hasAttribute('data-faychi-owned')) {
-          applyMask(el, strength);
-        }
-      });
+    decided.forEach(function (d) {
+      if (d.strength) applyMask(d.el, d.strength);
     });
+
+    if (aiQueue.length) scheduleFlush();
+  }
+
+  function scheduleFlush() {
+    if (aiFlushTimer) return;
+    aiFlushTimer = setTimeout(function () {
+      aiFlushTimer = null;
+      flushQueue();
+    }, 200);
+  }
+
+  // 微批调度：按 MAX_AI_BATCH 分批送检；成功才写缓存；失败/过期不碰缓存
+  async function flushQueue() {
+    if (flushingAI) return;
+    flushingAI = true;
+    try {
+      while (aiQueue.length) {
+        const gen = aiGen;
+        const batch = aiQueue.splice(0, MAX_AI_BATCH);
+        const texts = batch.map(function (b) { return b.text; });
+
+        let resp = null;
+        try {
+          resp = await sendMessage({
+            type: 'ai-classify',
+            texts: texts,
+            rules: rulesPayload(),
+            ai: settings.ai
+          });
+        } catch (e) { /* 网络/扩展错误按失败处理 */ }
+
+        // 设置已变更：丢弃结果，DOM 已由 resetAll 清理，无需处理
+        if (gen !== aiGen) {
+          texts.forEach(function (t) { aiInflight.delete(t); });
+          continue;
+        }
+
+        if (!resp || resp.error || resp.skipped) {
+          // 失败：不写缓存（避免错误结果被记住），揭开预遮罩，待 DOM 变化后重试
+          texts.forEach(function (t) {
+            const entry = aiInflight.get(t);
+            aiInflight.delete(t);
+            if (entry) entry.els.forEach(unpreMask);
+          });
+          continue;
+        }
+
+        const hitMap = new Map();
+        const order = { light: 0, medium: 1, heavy: 2 };
+        (resp.matched || []).forEach(function (m) {
+          if (!m || !Number.isInteger(m.idx)) return;
+          const s = m.strength || settings.defaultStrength;
+          const cur = hitMap.get(m.idx);
+          if (!cur || order[s] > order[cur]) hitMap.set(m.idx, s);
+        });
+
+        texts.forEach(function (t, idx) {
+          const strength = hitMap.get(idx) || null;
+          aiCache.set(t, strength); // 成功才缓存（含“未命中”，避免重复送检）
+          const entry = aiInflight.get(t);
+          aiInflight.delete(t);
+          (entry ? entry.els : []).forEach(function (el) {
+            if (!el || !el.isConnected) { pendingEls.delete(el); return; }
+            if (strength) applyMask(el, strength); // applyMask 内部会先揭开预遮罩
+            else unpreMask(el);
+          });
+        });
+      }
+    } finally {
+      flushingAI = false;
+      if (aiQueue.length) scheduleFlush();
+    }
+  }
+
+  // 预遮罩：AI 送检期间先盖临时遮罩，避免剧透先渲染后被遮
+  function preMask(el) {
+    if (!settings.ai || !settings.ai.premask) return;
+    if (!el || pendingEls.has(el) || maskedEls.has(el)) return;
+    if (el.hasAttribute('data-faychi-owned') || el.hasAttribute('data-faychi-premask')) return;
+    pendingEls.add(el);
+    el.setAttribute('data-faychi-premask', '1');
+    if (!el.__faychiOrig) {
+      el.__faychiOrig = { display: el.style.display, filter: el.style.filter, position: el.style.position };
+    }
+    if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
+    const ov = document.createElement('div');
+    ov.className = 'faychi-mask-overlay';
+    ov.setAttribute('data-faychi-owned', 'overlay');
+    ov.textContent = 'FaychiAI 检查中…';
+    el.appendChild(ov);
+    el.__faychiPremaskOv = ov;
+  }
+
+  function unpreMask(el) {
+    if (!el || !pendingEls.has(el)) return;
+    pendingEls.delete(el);
+    el.removeAttribute('data-faychi-premask');
+    if (el.__faychiPremaskOv) {
+      el.__faychiPremaskOv.remove();
+      el.__faychiPremaskOv = null;
+    }
+    if (el.__faychiOrig && !maskedEls.has(el)) {
+      el.style.position = el.__faychiOrig.position;
+    }
   }
 
   // ---------- 渲染 ----------
@@ -271,7 +353,9 @@
   }
 
   function applyMask(el, strength) {
-    if (!el || maskedEls.has(el) || el.hasAttribute('data-faychi-owned')) return;
+    if (!el) return;
+    unpreMask(el); // 若处于预遮罩状态，先移除临时遮罩
+    if (maskedEls.has(el) || el.hasAttribute('data-faychi-owned')) return;
     maskedEls.add(el);
     el.setAttribute('data-faychi-owned', strength);
     if (!el.__faychiOrig) {
@@ -312,6 +396,8 @@
   }
 
   function resetAll() {
+    Array.from(pendingEls).forEach(unpreMask);
+    pendingEls.clear();
     maskedEls.forEach(function (el) {
       if (!el || !el.isConnected) return;
       if (el.__faychiOrig) {
