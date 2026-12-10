@@ -180,3 +180,10 @@ button.ghost.danger:hover { background: #fee2e2; }
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; word-break: break-all;
 }
+.log-actions { margin-top: 6px; display: flex; justify-content: flex-end; }
+.log-block-btn {
+  cursor: pointer; border: 1px solid #cbd5e1; background: #f8fafc; color: #475569;
+  font-size: 11.5px; line-height: 1; padding: 4px 10px; border-radius: 4px;
+}
+.log-block-btn:hover:not(:disabled) { background: #eef2f7; color: #1e293b; }
+.log-block-btn:disabled { cursor: default; color: #94a3b8; background: #f1f5f9; }

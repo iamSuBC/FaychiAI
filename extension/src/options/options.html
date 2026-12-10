@@ -3,167 +3,205 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>FaychiAI 设置</title>
+  <title data-i18n="options.title">FaychiAI 设置</title>
   <link rel="stylesheet" href="options.css" />
 </head>
 <body>
   <div class="wrap">
     <header class="hero">
-      <h1><span class="dot"></span>FaychiAI 设置</h1>
-      <p>语义级浏览器内容过滤：一次设置，全网站生效</p>
+      <h1><span class="dot"></span><span data-i18n="options.heading">FaychiAI 设置</span></h1>
+      <p data-i18n="options.subtitle">语义级浏览器内容过滤：一次设置，全网站生效</p>
     </header>
 
     <section class="card">
-      <h2>通用</h2>
+      <h2 data-i18n="common.general">通用</h2>
       <div class="field">
-        <label>总开关</label>
+        <label data-i18n="common.masterSwitch">总开关</label>
         <label class="switch">
           <input type="checkbox" id="enabled" />
           <span class="slider"></span>
         </label>
       </div>
       <div class="field">
-        <label>默认屏蔽强度</label>
+        <label data-i18n="options.defaultStrength">默认屏蔽强度</label>
         <select id="defaultStrength">
-          <option value="light">轻度 · 半透明遮罩</option>
-          <option value="medium">中度 · 高斯模糊</option>
-          <option value="heavy">重度 · 直接移除</option>
+          <option value="light" data-i18n="strengthFull.light">轻度 · 半透明遮罩</option>
+          <option value="medium" data-i18n="strengthFull.medium">中度 · 高斯模糊</option>
+          <option value="heavy" data-i18n="strengthFull.heavy">重度 · 直接移除</option>
+        </select>
+      </div>
+      <div class="field">
+        <label data-i18n="common.language">界面语言</label>
+        <select id="language">
+          <option value="auto" data-i18n="common.languageAuto">跟随浏览器</option>
+          <option value="zh_CN">简体中文</option>
+          <option value="zh_TW">繁體中文</option>
+          <option value="en">English</option>
+          <option value="ja">日本語</option>
+          <option value="ko">한국어</option>
+          <option value="es">Español</option>
+          <option value="fr">Français</option>
+          <option value="de">Deutsch</option>
+          <option value="ru">Русский</option>
         </select>
       </div>
     </section>
 
     <section class="card">
-      <h2>站点范围</h2>
-      <p class="hint">控制 FaychiAI 在哪些网站生效。默认「所有网站」；选「仅选中的网站」可只在指定平台过滤，选「除选中的网站外」可在指定平台暂停。</p>
+      <h2 data-i18n="common.scope">站点范围</h2>
+      <p class="hint" data-i18n="options.scopeHint">控制 FaychiAI 在哪些网站生效。默认「所有网站」；选「仅选中的网站」可只在指定平台过滤，选「除选中的网站外」可在指定平台暂停。</p>
       <div class="field">
-        <label>生效方式</label>
+        <label data-i18n="options.scopeMode">生效方式</label>
         <select id="scopeMode">
-          <option value="all">所有网站</option>
-          <option value="include">仅选中的网站</option>
-          <option value="exclude">除选中的网站外</option>
+          <option value="all" data-i18n="scope.all">所有网站</option>
+          <option value="include" data-i18n="scope.include">仅选中的网站</option>
+          <option value="exclude" data-i18n="scope.exclude">除选中的网站外</option>
         </select>
       </div>
 
       <div id="scopeSites" style="display:none;">
         <div class="field">
-          <label>常用平台</label>
+          <label data-i18n="options.platforms">常用平台</label>
           <div id="platformChips" class="chips"></div>
         </div>
         <div class="field">
-          <label>自定义网站</label>
-          <input id="newSite" type="text" placeholder="如：example.com" />
-          <button id="addSiteBtn" class="ghost">添加</button>
+          <label data-i18n="options.customSite">自定义网站</label>
+          <input id="newSite" type="text" data-i18n-ph="options.sitePlaceholder" placeholder="如：example.com" />
+          <button id="addSiteBtn" class="ghost" data-i18n="common.add">添加</button>
         </div>
         <div class="field">
-          <label>已选网站</label>
+          <label data-i18n="options.selectedSites">已选网站</label>
           <div id="siteList" class="chips"></div>
         </div>
       </div>
     </section>
 
     <section class="card">
-      <h2>屏蔽规则</h2>
-      <p class="hint">关键词/正则本地即时生效；AI 语义需在下方开启 AI 并填写 API Key。AI 语义只拦截实质内容（剧情、讨论等），不会误伤作品名、评分等元数据。规则留空强度时使用默认强度。</p>
+      <h2 data-i18n="options.rules">屏蔽规则</h2>
+      <p class="hint" data-i18n="options.rulesHint">关键词/正则本地即时生效；AI 语义需在下方开启 AI 并填写 API Key。AI 语义只拦截实质内容（剧情、讨论等），不会误伤作品名、评分等元数据。规则留空强度时使用默认强度。</p>
+
+      <div class="field">
+        <label data-i18n="options.presets">场景包</label>
+        <div id="presetChips" class="chips"></div>
+      </div>
+      <p class="hint" style="margin-top:-8px;" data-i18n="options.presetsHint">一键添加常用规则，添加后仍可编辑。</p>
 
       <div class="add-form">
         <select id="newType">
-          <option value="keyword">关键词</option>
-          <option value="regex">正则</option>
-          <option value="ai">AI 语义</option>
+          <option value="keyword" data-i18n="ruleType.keyword">关键词</option>
+          <option value="regex" data-i18n="ruleType.regex">正则</option>
+          <option value="ai" data-i18n="ruleType.ai">AI 语义</option>
         </select>
-        <input id="newPattern" type="text" placeholder="如：某某电影 / 贩卖焦虑 / 引战" />
+        <input id="newPattern" type="text" data-i18n-ph="options.patternPlaceholder" placeholder="如：某某电影 / 贩卖焦虑 / 引战" />
         <select id="newStrength">
-          <option value="">默认强度</option>
-          <option value="light">轻度</option>
-          <option value="medium">中度</option>
-          <option value="heavy">重度</option>
+          <option value="" data-i18n="common.defaultStrength">默认强度</option>
+          <option value="light" data-i18n="strengthShort.light">轻度</option>
+          <option value="medium" data-i18n="strengthShort.medium">中度</option>
+          <option value="heavy" data-i18n="strengthShort.heavy">重度</option>
         </select>
-        <button id="addBtn">添加规则</button>
+        <button id="addBtn" data-i18n="common.addRule">添加规则</button>
       </div>
 
       <div class="field" id="aliasesField" style="display:none; margin-top:-6px;">
-        <label>别名 / 相关词（选填）</label>
-        <input id="newAliases" type="text" placeholder="逗号分隔，如：路明非,楚子航,卡塞尔" />
+        <label data-i18n="options.aliasesLabel">别名 / 相关词（选填）</label>
+        <input id="newAliases" type="text" data-i18n-ph="options.aliasesPlaceholder" placeholder="逗号分隔，如：路明非,楚子航,卡塞尔" />
       </div>
 
       <table class="rules-table">
         <thead>
           <tr>
-            <th class="c-on">启用</th>
-            <th class="c-type">类型</th>
-            <th>内容</th>
-            <th class="c-strength">强度</th>
+            <th class="c-on" data-i18n="options.colEnabled">启用</th>
+            <th class="c-type" data-i18n="options.colType">类型</th>
+            <th data-i18n="options.colContent">内容</th>
+            <th class="c-strength" data-i18n="options.colStrength">强度</th>
             <th class="c-del"></th>
           </tr>
         </thead>
         <tbody id="ruleRows"></tbody>
       </table>
-      <div id="empty" class="empty">暂无规则</div>
+      <div id="empty" class="empty" data-i18n="options.empty">暂无规则</div>
     </section>
 
     <section class="card">
-      <h2>AI 语义识别（可选）</h2>
-      <p class="hint">为「AI 语义」规则提供判定能力：只有包含规则关键词/别名的文本才会送检大模型，由它判断该内容是否实质涉及目标（剧情、讨论等算命中；仅作品名、评分、元数据不算）。需使用 OpenAI 兼容接口（DeepSeek / 通义千问 / GLM 等）。</p>
+      <h2 data-i18n="options.aiTitle">AI 语义识别（可选）</h2>
+      <p class="hint" data-i18n="options.aiHint">为「AI 语义」规则提供判定能力：只有包含规则关键词/别名的文本才会送检大模型，由它判断该内容是否实质涉及目标（剧情、讨论等算命中；仅作品名、评分、元数据不算）。需使用 OpenAI 兼容接口（DeepSeek / 通义千问 / GLM 等）。</p>
 
       <div class="field">
-        <label>启用 AI 语义识别</label>
+        <label data-i18n="options.aiEnable">启用 AI 语义识别</label>
         <label class="switch">
           <input type="checkbox" id="aiEnabled" />
           <span class="slider"></span>
         </label>
       </div>
       <div class="field">
-        <label>AI 送检期间预遮罩</label>
+        <label data-i18n="options.aiPremask">AI 送检期间预遮罩</label>
         <label class="switch">
           <input type="checkbox" id="aiPremask" />
           <span class="slider"></span>
         </label>
       </div>
-      <p class="hint" style="margin-top:-10px;">开启后，文本送检 AI 期间会先盖一层「检查中」遮罩，判定完成后再替换为正式结果，避免剧透先显示后被遮。</p>
+      <p class="hint" style="margin-top:-10px;" data-i18n="options.aiPremaskHint">开启后，文本送检 AI 期间会先盖一层「检查中」遮罩，判定完成后再替换为正式结果，避免剧透先显示后被遮。</p>
       <div class="field">
-        <label>Base URL</label>
+        <label data-i18n="options.baseUrl">Base URL</label>
         <input id="aiBaseUrl" type="text" placeholder="https://api.deepseek.com/v1" />
       </div>
       <div class="field">
-        <label>API Key</label>
+        <label data-i18n="options.apiKey">API Key</label>
         <input id="aiApiKey" type="password" placeholder="sk-..." />
       </div>
       <div class="field">
-        <label>模型</label>
+        <label data-i18n="options.model">模型</label>
         <input id="aiModel" type="text" placeholder="deepseek-chat" />
       </div>
       <div class="field">
+        <label data-i18n="options.minConfidence">置信度阈值</label>
+        <input id="aiMinConfidence" type="number" min="0" max="1" step="0.05" placeholder="0.6" />
+      </div>
+      <p class="hint" style="margin-top:-10px;" data-i18n="options.minConfidenceHint">AI 判定置信度低于该值时不予遮罩（0~1，越接近 1 越保守、误杀越少）。</p>
+      <div class="field">
         <label></label>
-        <button id="testBtn" class="ghost">测试连接</button>
+        <button id="testBtn" class="ghost" data-i18n="options.test">测试连接</button>
         <span id="testResult" class="test-result"></span>
       </div>
     </section>
 
     <section class="card">
-      <h2>数据</h2>
+      <h2 data-i18n="options.feedback">反馈记录</h2>
       <div class="field">
-        <label>已屏蔽统计</label>
-        <span class="stat-num"><b id="blockedCount">0</b> 条</span>
+        <label data-i18n="options.feedbackExempt">误屏蔽（已豁免）</label>
+      </div>
+      <div id="exemptList" class="chips feedback-list"></div>
+      <div class="field">
+        <label data-i18n="options.feedbackForce">该屏蔽（强制）</label>
+      </div>
+      <div id="forceList" class="chips feedback-list"></div>
+    </section>
+
+    <section class="card">
+      <h2 data-i18n="common.data">数据</h2>
+      <div class="field">
+        <label data-i18n="options.blockedStats">已屏蔽统计</label>
+        <span class="stat-num"><b id="blockedCount">0</b> <span data-i18n="common.items">条</span></span>
       </div>
       <div class="field">
-        <label>配置导入 / 导出</label>
+        <label data-i18n="options.configIO">配置导入 / 导出</label>
         <div class="btn-group">
-          <button id="exportBtn" class="ghost">导出 JSON</button>
-          <button id="importBtn" class="ghost">导入 JSON</button>
+          <button id="exportBtn" class="ghost" data-i18n="options.export">导出 JSON</button>
+          <button id="importBtn" class="ghost" data-i18n="options.import">导入 JSON</button>
           <input id="importFile" type="file" accept="application/json" hidden />
-          <button id="resetStatsBtn" class="ghost danger">清零统计</button>
+          <button id="resetStatsBtn" class="ghost danger" data-i18n="options.clearStats">清零统计</button>
         </div>
       </div>
       <div class="field">
-        <label>AI 判定日志（最近 50 条）</label>
+        <label data-i18n="options.logsTitle">AI 判定日志（最近 50 条）</label>
         <div class="btn-group">
-          <button id="clearLogsBtn" class="ghost danger">清空日志</button>
+          <button id="clearLogsBtn" class="ghost danger" data-i18n="options.clearLogs">清空日志</button>
         </div>
       </div>
       <div id="aiLogs" class="ai-logs"></div>
     </section>
 
-    <footer class="foot">FaychiAI v0.3.0 · 本地运行，内容不外传（除开启 AI 语义识别时按需送检）</footer>
+    <footer class="foot">FaychiAI · <span data-i18n="options.footer">本地运行，内容不外传（除开启 AI 语义识别时按需送检）</span></footer>
   </div>
 
   <script src="../shared/constants.js"></script>

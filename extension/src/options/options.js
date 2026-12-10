@@ -7,6 +7,7 @@
 
   const elEnabled = $('enabled');
   const elStrength = $('defaultStrength');
+  const elLanguage = $('language');
   const elNewType = $('newType');
   const elNewPattern = $('newPattern');
   const elNewStrength = $('newStrength');
@@ -28,6 +29,7 @@
   const elAiBaseUrl = $('aiBaseUrl');
   const elAiApiKey = $('aiApiKey');
   const elAiModel = $('aiModel');
+  const elAiMinConfidence = $('aiMinConfidence');
   const elTestBtn = $('testBtn');
   const elTestResult = $('testResult');
 
@@ -35,21 +37,33 @@
   const elAiLogs = $('aiLogs');
   const elClearLogs = $('clearLogsBtn');
 
+  const elPresetChips = $('presetChips');
+  const elExemptList = $('exemptList');
+  const elForceList = $('forceList');
+
   let settings = null;
 
   init();
 
   async function init() {
     settings = await Storage.getSettings();
+    await F.loadLang(settings.language);
+    F.applyI18n();
     render();
     refreshStats();
     refreshAILogs();
+    refreshFeedback();
 
     elEnabled.addEventListener('change', function () {
       Storage.updateSettings({ enabled: elEnabled.checked });
     });
     elStrength.addEventListener('change', function () {
       Storage.updateSettings({ defaultStrength: elStrength.value });
+    });
+    elLanguage.addEventListener('change', function () {
+      Storage.updateSettings({ language: elLanguage.value }).then(function () {
+        location.reload(); // 语言变更后整页重载以应用新文案
+      });
     });
 
     elScopeMode.addEventListener('change', function () {
@@ -72,7 +86,7 @@
     syncAliasesField();
 
     // AI 配置（失焦即保存）
-    [elAiEnabled, elAiPremask, elAiBaseUrl, elAiApiKey, elAiModel].forEach(function (el) {
+    [elAiEnabled, elAiPremask, elAiBaseUrl, elAiApiKey, elAiModel, elAiMinConfidence].forEach(function (el) {
       const evt = el === elAiEnabled || el === elAiPremask ? 'change' : 'blur';
       el.addEventListener(evt, saveAI);
     });
@@ -99,6 +113,9 @@
       if (changes[F.KEYS.AI_LOGS]) {
         refreshAILogs();
       }
+      if (changes[F.KEYS.EXEMPT] || changes[F.KEYS.FORCE]) {
+        refreshFeedback();
+      }
     });
   }
 
@@ -110,15 +127,18 @@
   function render() {
     elEnabled.checked = !!settings.enabled;
     elStrength.value = settings.defaultStrength;
+    elLanguage.value = settings.language || 'auto';
 
     elAiEnabled.checked = !!settings.ai.enabled;
     elAiPremask.checked = !!settings.ai.premask;
     elAiBaseUrl.value = settings.ai.baseUrl || '';
     elAiApiKey.value = settings.ai.apiKey || '';
     elAiModel.value = settings.ai.model || '';
+    elAiMinConfidence.value = (typeof settings.ai.minConfidence === 'number') ? settings.ai.minConfidence : 0.6;
 
     renderScope();
     renderRules();
+    renderPresets();
   }
 
   function currentScope() {
@@ -175,7 +195,7 @@
     if (!scope.sites.length) {
       const none = document.createElement('span');
       none.className = 'chips-empty';
-      none.textContent = '暂无，请勾选上方平台或添加自定义网站';
+      none.textContent = F.t('options.noSites');
       elSiteList.appendChild(none);
       return;
     }
@@ -187,7 +207,7 @@
       const x = document.createElement('span');
       x.className = 'x';
       x.textContent = '×';
-      x.title = '移除';
+      x.title = F.t('common.remove');
       x.addEventListener('click', function (ev) {
         ev.stopPropagation();
         removeSite(d);
@@ -222,7 +242,7 @@
       Object.keys(F.RULE_TYPES).forEach(function (k) {
         const o = document.createElement('option');
         o.value = k;
-        o.textContent = F.RULE_TYPES[k];
+        o.textContent = F.t(F.RULE_TYPES[k]);
         typeSel.appendChild(o);
       });
       typeSel.value = rule.type;
@@ -245,17 +265,18 @@
       if (rule.aliases && rule.aliases.length) {
         const ali = document.createElement('div');
         ali.style.cssText = 'font-size:11.5px;color:#94a3b8;margin-top:3px;';
-        ali.textContent = '别名：' + rule.aliases.join('、');
+        ali.textContent = F.t('options.aliasesInline', [rule.aliases.join('、')]);
         tdPattern.appendChild(ali);
       }
 
       // 强度
       const tdStrength = document.createElement('td');
       const sSel = document.createElement('select');
-      [['', '默认'], ['light', '轻度'], ['medium', '中度'], ['heavy', '重度']].forEach(function (pair) {
+      [['', 'common.defaultStrength'], ['light', 'strengthShort.light'],
+        ['medium', 'strengthShort.medium'], ['heavy', 'strengthShort.heavy']].forEach(function (pair) {
         const o = document.createElement('option');
         o.value = pair[0];
-        o.textContent = pair[1];
+        o.textContent = F.t(pair[1]);
         sSel.appendChild(o);
       });
       sSel.value = rule.strength || '';
@@ -269,7 +290,7 @@
       const del = document.createElement('button');
       del.className = 'del-btn';
       del.textContent = '×';
-      del.title = '删除';
+      del.title = F.t('common.delete');
       del.addEventListener('click', function () {
         Storage.removeRule(rule.id);
       });
@@ -282,6 +303,88 @@
       tr.appendChild(tdDel);
       elRows.appendChild(tr);
     });
+  }
+
+  function renderPresets() {
+    elPresetChips.innerHTML = '';
+    const rules = settings.rules || [];
+    F.RULE_PRESETS.forEach(function (p) {
+      const patterns = p.rules.map(function (r) { return F.t(r.patternKey); });
+      const added = patterns.every(function (pat) {
+        return rules.some(function (r) { return r.pattern === pat; });
+      });
+      const chip = document.createElement('span');
+      chip.className = 'chip' + (added ? ' active' : '');
+      chip.textContent = F.t(p.name);
+      chip.title = F.t(p.name);
+      if (added) {
+        chip.style.opacity = '0.55';
+        chip.style.cursor = 'default';
+      } else {
+        chip.addEventListener('click', function () { addPreset(p); });
+      }
+      elPresetChips.appendChild(chip);
+    });
+  }
+
+  async function addPreset(p) {
+    for (let i = 0; i < p.rules.length; i++) {
+      const r = p.rules[i];
+      await Storage.addRule({
+        type: r.type,
+        pattern: F.t(r.patternKey),
+        strength: r.strength || null
+      });
+    }
+  }
+
+  async function refreshFeedback() {
+    try {
+      const obj = await chrome.storage.local.get([F.KEYS.EXEMPT, F.KEYS.FORCE]);
+      renderFeedbackList(elExemptList, (obj && obj[F.KEYS.EXEMPT]) || {}, 'exempt');
+      renderFeedbackList(elForceList, (obj && obj[F.KEYS.FORCE]) || {}, 'force');
+    } catch (e) { /* ignore */ }
+  }
+
+  function renderFeedbackList(container, map, kind) {
+    container.innerHTML = '';
+    const keys = Object.keys(map);
+    if (!keys.length) {
+      const none = document.createElement('span');
+      none.className = 'chips-empty';
+      none.textContent = F.t('options.feedbackEmpty');
+      container.appendChild(none);
+      return;
+    }
+    keys.sort(function (a, b) { return (map[b].t || 0) - (map[a].t || 0); });
+    keys.forEach(function (hash) {
+      const entry = map[hash] || {};
+      const chip = document.createElement('span');
+      chip.className = 'chip active';
+      const txt = document.createElement('span');
+      txt.textContent = entry.text || hash;
+      txt.title = entry.text || hash;
+      txt.style.cssText = 'max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+      const x = document.createElement('span');
+      x.className = 'x';
+      x.textContent = '×';
+      x.title = F.t('common.remove');
+      x.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        removeFeedback(kind, hash);
+      });
+      chip.appendChild(txt);
+      chip.appendChild(x);
+      container.appendChild(chip);
+    });
+  }
+
+  async function removeFeedback(kind, hash) {
+    const key = kind === 'exempt' ? F.KEYS.EXEMPT : F.KEYS.FORCE;
+    const obj = await chrome.storage.local.get(key);
+    const map = (obj && obj[key]) || {};
+    delete map[hash];
+    await chrome.storage.local.set({ [key]: map });
   }
 
   async function addRule() {
@@ -302,13 +405,17 @@
   }
 
   function saveAI() {
+    let minConf = parseFloat(elAiMinConfidence.value);
+    if (!isFinite(minConf)) minConf = 0.6;
+    minConf = Math.max(0, Math.min(1, minConf));
     Storage.updateSettings({
       ai: {
         enabled: elAiEnabled.checked,
         premask: elAiPremask.checked,
         baseUrl: elAiBaseUrl.value.trim(),
         apiKey: elAiApiKey.value.trim(),
-        model: elAiModel.value.trim() || 'deepseek-chat'
+        model: elAiModel.value.trim() || 'deepseek-chat',
+        minConfidence: minConf
       }
     });
   }
@@ -327,7 +434,7 @@
     if (!logs.length) {
       const none = document.createElement('div');
       none.className = 'ai-logs-empty';
-      none.textContent = '暂无判定记录。开启 AI 语义识别并访问含目标内容的页面后，这里会显示每条文本的判定结果。';
+      none.textContent = F.t('options.logsEmpty');
       elAiLogs.appendChild(none);
       return;
     }
@@ -339,16 +446,16 @@
       top.className = 'log-top';
       const badge = document.createElement('span');
       badge.className = 'log-badge' + (log.hit ? ' on' : '');
-      const strengthName = { light: '轻度', medium: '中度', heavy: '重度' }[log.strength] || '';
+      const strengthName = log.strength ? F.t('strengthShort.' + log.strength) : '';
       badge.textContent = log.hit
-        ? '命中' + (strengthName ? ' · ' + strengthName : '')
-        : '未命中';
+        ? F.t('options.logHit') + (strengthName ? ' · ' + strengthName : '')
+        : F.t('options.logMiss');
       const meta = document.createElement('span');
       meta.className = 'log-meta';
       const time = new Date(log.time || Date.now());
       const hh = String(time.getHours()).padStart(2, '0');
       const mm = String(time.getMinutes()).padStart(2, '0');
-      meta.textContent = (log.src === 'cache' ? '缓存' : 'AI') +
+      meta.textContent = (log.src === 'cache' ? F.t('options.logCache') : F.t('options.logAI')) +
         (log.ms ? ' · ' + log.ms + 'ms' : '') + ' · ' + hh + ':' + mm;
       top.appendChild(badge);
       top.appendChild(meta);
@@ -360,6 +467,31 @@
 
       item.appendChild(top);
       item.appendChild(text);
+
+      // 未命中但用户认为该屏蔽：提供「该屏蔽」反馈入口
+      if (!log.hit && log.hash) {
+        const act = document.createElement('div');
+        act.className = 'log-actions';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'log-block-btn';
+        btn.textContent = F.t('options.logBlock');
+        btn.title = F.t('options.logBlockTitle');
+        btn.addEventListener('click', function () {
+          btn.disabled = true;
+          btn.textContent = F.t('options.logSubmitted');
+          chrome.runtime.sendMessage({
+            type: 'feedback',
+            action: 'should-block',
+            hash: log.hash,
+            text: log.text,
+            strength: settings.defaultStrength || 'medium'
+          });
+        });
+        act.appendChild(btn);
+        item.appendChild(act);
+      }
+
       elAiLogs.appendChild(item);
     });
   }
@@ -371,7 +503,7 @@
   function testAI() {
     saveAI();
     elTestResult.className = 'test-result';
-    elTestResult.textContent = '测试中…';
+    elTestResult.textContent = F.t('options.testing');
     const ai = {
       enabled: true,
       baseUrl: elAiBaseUrl.value.trim(),
@@ -381,15 +513,15 @@
     chrome.runtime.sendMessage({ type: 'test-ai', ai: ai }, function (resp) {
       if (chrome.runtime.lastError) {
         elTestResult.className = 'test-result err';
-        elTestResult.textContent = '失败：' + chrome.runtime.lastError.message;
+        elTestResult.textContent = F.t('options.testFail', [chrome.runtime.lastError.message]);
         return;
       }
       if (resp && resp.ok) {
         elTestResult.className = 'test-result ok';
-        elTestResult.textContent = '连接成功';
+        elTestResult.textContent = F.t('options.testOk');
       } else {
         elTestResult.className = 'test-result err';
-        elTestResult.textContent = '失败：' + ((resp && resp.error) || '未知错误');
+        elTestResult.textContent = F.t('options.testFail', [(resp && resp.error) || 'unknown']);
       }
     });
   }
@@ -420,7 +552,7 @@
         const merged = Storage.mergeDefaults(incoming);
         Storage.setSettings(merged);
       } catch (err) {
-        alert('导入失败：文件格式不正确');
+        alert(F.t('options.importFail'));
       }
     };
     reader.readAsText(file);

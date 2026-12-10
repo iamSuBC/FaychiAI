@@ -15,6 +15,10 @@
   const MAX_SCAN_NODES = 12000;
   const MAX_AI_BATCH = 24;
   const MAX_AI_CANDIDATES = 500;
+  // 替换元素：无法承载遮罩层/按钮子节点，改用滤镜模糊
+  const REPLACED_TAGS = new Set([
+    'IMG', 'VIDEO', 'AUDIO', 'CANVAS', 'SVG', 'IFRAME', 'PICTURE', 'OBJECT', 'EMBED'
+  ]);
 
   let settings = null;
   let keywordRules = [];
@@ -34,15 +38,38 @@
   const aiQueue = [];           // 待送检微批队列
   let aiFlushTimer = null;
   const pendingEls = new Set(); // AI 送检期间被预遮罩的元素
+  const exemptSet = new Set();  // 误屏蔽豁免：文本 hash 集合
+  const forceMap = new Map();   // 该屏蔽强制：文本 hash -> strength
+  const vpMap = new Map();      // 视口懒扫：待观察元素 -> { target, text, hash }
+  let vpObserver = null;        // 视口观察器（仅对进入视口的 AI 候选送检）
 
   boot();
 
   async function boot() {
     settings = await Storage.getSettings();
+    await F.loadLang(settings.language);
+    await loadFeedback();
     compile();
     injectStyles();
     listen();
     refresh();
+  }
+
+  // 读取用户反馈表（误屏蔽豁免 / 该屏蔽强制）
+  function loadFeedback() {
+    return new Promise(function (resolve) {
+      try {
+        chrome.storage.local.get([F.KEYS.EXEMPT, F.KEYS.FORCE], function (res) {
+          exemptSet.clear();
+          forceMap.clear();
+          const ex = (res && res[F.KEYS.EXEMPT]) || {};
+          const fo = (res && res[F.KEYS.FORCE]) || {};
+          Object.keys(ex).forEach(function (k) { exemptSet.add(k); });
+          Object.keys(fo).forEach(function (k) { forceMap.set(k, fo[k].strength || 'medium'); });
+          resolve();
+        });
+      } catch (e) { resolve(); }
+    });
   }
 
   function isActive() {
@@ -75,12 +102,17 @@
           regexRules.push({ re: new RegExp(r.pattern, 'i'), strength: strength });
         } catch (e) { /* 无效正则忽略 */ }
       } else if (r.type === 'ai' || r.type === 'spoiler') {
-        const terms = [r.pattern].concat(r.aliases || []).map(function (t) {
+        const aliases = r.aliases || [];
+        // 填了别名/关键词 → 只送检包含它们的文本（省 token）；留空 → 全页送检（覆盖广）
+        const terms = [r.pattern].concat(aliases).map(function (t) {
           return String(t).toLowerCase();
         }).filter(Boolean);
         aiRules.push({
           pattern: r.pattern,
-          aliases: r.aliases || [], terms: terms, strength: strength
+          aliases: aliases,
+          terms: aliases.length ? terms : [],
+          nl: aliases.length === 0,
+          strength: strength
         });
       } else {
         keywordRules.push({ kw: String(r.pattern).toLowerCase(), strength: strength });
@@ -90,12 +122,22 @@
 
   function listen() {
     chrome.storage.onChanged.addListener(function (changes, area) {
-      if (area !== 'local' || !changes[F.KEYS.SETTINGS]) return;
+      if (area !== 'local') return;
+      if (changes[F.KEYS.EXEMPT] || changes[F.KEYS.FORCE]) {
+        loadFeedback().then(refresh); // 反馈表变化 → 重新加载并重扫
+        return;
+      }
+      if (!changes[F.KEYS.SETTINGS]) return;
+      const prevLang = settings.language;
       settings = Storage.mergeDefaults(changes[F.KEYS.SETTINGS].newValue);
       aiGen++;               // 规则已变，过期的 AI 结果直接丢弃
       aiQueue.length = 0;
       compile();
-      refresh();
+      if (settings.language !== prevLang) {
+        F.loadLang(settings.language).then(refresh); // 语言切换后重绘遮罩文案
+      } else {
+        refresh();
+      }
     });
   }
 
@@ -115,8 +157,6 @@
     scanning = true;
     try {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
-      const aiCandidates = [];
-      const queued = new Set();
       let node;
       let count = 0;
 
@@ -133,30 +173,89 @@
         const target = pickTarget(parent);
         if (!target || target.hasAttribute('data-faychi-owned')) continue;
 
+        // 反馈表检查：豁免直接跳过，强制直接遮罩
+        let block = null;
+        const fbActive = exemptSet.size > 0 || forceMap.size > 0;
+        if (fbActive) {
+          block = normalizeSpace(target.textContent);
+          const hash = F.hashStr(block.slice(0, 600));
+          if (exemptSet.has(hash)) continue;
+          const fs = forceMap.get(hash);
+          if (fs) { applyMask(target, fs, hash, block.slice(0, 600)); continue; }
+        }
+
         const hit = matchText(text);
         if (hit) {
-          applyMask(target, hit.strength);
+          if (block === null) block = normalizeSpace(target.textContent);
+          const bt = block.slice(0, 600);
+          applyMask(target, hit.strength, F.hashStr(bt), bt);
           continue;
         }
 
-        if (aiRules.length && aiCandidates.length < MAX_AI_CANDIDATES && !queued.has(target)) {
-          const block = normalizeSpace(target.textContent);
-          if (block.length >= 2) {
-            const lower = block.toLowerCase();
-            const hasTerm = aiRules.some(function (r) {
-              return r.terms.some(function (term) { return lower.indexOf(term) !== -1; });
-            });
-            if (hasTerm) {
-              queued.add(target);
-              aiCandidates.push({ target: target, text: block.slice(0, 600) });
-            }
+        if (aiRules.length) {
+          if (block === null) block = normalizeSpace(target.textContent);
+          if (block.length >= 2 && aiEligible(block)) {
+            const bt = block.slice(0, 600);
+            considerAI(target, bt, F.hashStr(bt));
           }
         }
       }
 
-      if (aiCandidates.length) enqueueAI(aiCandidates);
+      scanAttrs(root);
     } finally {
       scanning = false;
+    }
+  }
+
+  // 判断文本是否有 AI 送检价值：命中某规则关键词，或存在「全页扫描」规则（无别名）
+  function aiEligible(text) {
+    const lower = text.toLowerCase();
+    return aiRules.some(function (r) {
+      if (r.nl) return true; // 无别名规则 = 全页扫描
+      return r.terms.some(function (term) { return lower.indexOf(term) !== -1; });
+    });
+  }
+
+  // 扫描元素属性文本（alt/title/aria-label）：覆盖图片、视频封面、按钮等线索
+  function scanAttrs(root) {
+    if (!root || !root.querySelectorAll) return;
+    let els;
+    try { els = root.querySelectorAll('[alt],[title],[aria-label]'); } catch (e) { return; }
+
+    const list = [];
+    if (root.tagName && root.hasAttribute &&
+      (root.hasAttribute('alt') || root.hasAttribute('title') || root.hasAttribute('aria-label'))) {
+      list.push(root);
+    }
+    for (let i = 0; i < els.length; i++) list.push(els[i]);
+
+    const limit = list.length > MAX_SCAN_NODES ? MAX_SCAN_NODES : list.length;
+    for (let i = 0; i < limit; i++) {
+      const el = list[i];
+      if (!el || el.hasAttribute('data-faychi-owned')) continue;
+      if (el.closest('[data-faychi-owned]')) continue;
+      if (SKIP_TAGS.has(el.tagName)) continue;
+
+      const parts = [];
+      ['alt', 'title', 'aria-label'].forEach(function (a) {
+        const v = el.getAttribute(a);
+        if (v) parts.push(v);
+      });
+      const text = normalizeSpace(parts.join(' '));
+      if (text.length < 2) continue;
+      const bt = text.slice(0, 600);
+      const hash = F.hashStr(bt);
+
+      if (exemptSet.has(hash)) continue;
+      const fs = forceMap.get(hash);
+      if (fs) { applyMask(el, fs, hash, bt); continue; }
+
+      const hit = matchText(text);
+      if (hit) { applyMask(el, hit.strength, hash, bt); continue; }
+
+      if (aiRules.length && aiEligible(text)) {
+        considerAI(el, bt, hash);
+      }
     }
   }
 
@@ -198,36 +297,63 @@
     });
   }
 
-  // 候选入队：L1 命中直接应用；在途请求挂靠去重；其余进微批队列 + 预遮罩
-  function enqueueAI(candidates) {
+  // 视口门控入口：命中缓存直接应用；否则登记到视口观察器，进入视口后才送检
+  function considerAI(el, text, hash) {
     if (!settings.ai || !settings.ai.enabled || !settings.ai.apiKey) return;
     if (!aiRules.length) return;
+    if (!el || maskedEls.has(el) || pendingEls.has(el) || vpMap.has(el)) return;
 
-    const decided = [];
-
-    for (let i = 0; i < candidates.length; i++) {
-      const c = candidates[i];
-      if (aiCache.has(c.text)) {
-        decided.push({ el: c.target, strength: aiCache.get(c.text) });
-        continue;
-      }
-      let entry = aiInflight.get(c.text);
-      if (entry) {
-        // 相同文本已排队或在途：挂靠到现有请求，避免重复送检
-        entry.els.push(c.target);
-        preMask(c.target);
-        continue;
-      }
-      aiInflight.set(c.text, { els: [c.target], gen: aiGen });
-      preMask(c.target);
-      aiQueue.push({ text: c.text });
+    if (aiCache.has(text)) {
+      const s = aiCache.get(text);
+      if (s) applyMask(el, s, hash, text);
+      return;
     }
 
-    decided.forEach(function (d) {
-      if (d.strength) applyMask(d.el, d.strength);
-    });
+    const io = ensureVpObserver();
+    if (!io) { dispatchAI({ target: el, text: text, hash: hash }); return; }
+    if (vpMap.size >= MAX_AI_CANDIDATES) return; // 上限保护
+    vpMap.set(el, { target: el, text: text, hash: hash });
+    io.observe(el);
+  }
 
-    if (aiQueue.length) scheduleFlush();
+  function ensureVpObserver() {
+    if (vpObserver) return vpObserver;
+    if (typeof IntersectionObserver === 'undefined') return null; // 环境不支持则退化为立即送检
+    vpObserver = new IntersectionObserver(handleIntersections, { rootMargin: '300px' });
+    return vpObserver;
+  }
+
+  function handleIntersections(entries) {
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const el = e.target;
+      const cand = vpMap.get(el);
+      if (!cand) continue;
+      if (!e.isIntersecting) continue; // 仍不可见：继续观察
+      vpObserver.unobserve(el);
+      vpMap.delete(el);
+      if (!el.isConnected || maskedEls.has(el) || pendingEls.has(el)) continue;
+      dispatchAI(cand);
+    }
+  }
+
+  // 实际送检：在途请求挂靠去重；其余进微批队列 + 预遮罩
+  function dispatchAI(cand) {
+    if (aiCache.has(cand.text)) {
+      const s = aiCache.get(cand.text);
+      if (s) applyMask(cand.target, s, cand.hash, cand.text);
+      return;
+    }
+    const entry = aiInflight.get(cand.text);
+    if (entry) {
+      entry.els.push(cand.target); // 相同文本已排队或在途：挂靠，避免重复送检
+      preMask(cand.target);
+      return;
+    }
+    aiInflight.set(cand.text, { els: [cand.target], gen: aiGen });
+    preMask(cand.target);
+    aiQueue.push({ text: cand.text });
+    scheduleFlush();
   }
 
   function scheduleFlush() {
@@ -290,7 +416,7 @@
           aiInflight.delete(t);
           (entry ? entry.els : []).forEach(function (el) {
             if (!el || !el.isConnected) { pendingEls.delete(el); return; }
-            if (strength) applyMask(el, strength); // applyMask 内部会先揭开预遮罩
+            if (strength) applyMask(el, strength, F.hashStr(t), t); // applyMask 内部会先揭开预遮罩
             else unpreMask(el);
           });
         });
@@ -315,7 +441,7 @@
     const ov = document.createElement('div');
     ov.className = 'faychi-mask-overlay';
     ov.setAttribute('data-faychi-owned', 'overlay');
-    ov.textContent = 'FaychiAI 检查中…';
+    ov.textContent = F.t('content.checking');
     el.appendChild(ov);
     el.__faychiPremaskOv = ov;
   }
@@ -341,75 +467,119 @@
     style.id = 'faychi-style';
     style.setAttribute('data-faychi-owned', 'style');
     style.textContent = [
-      '.faychi-mask-overlay{position:absolute;inset:0;display:flex;align-items:center;',
-      'justify-content:center;background:rgba(15,32,55,.82);color:#cbd5e1;font-size:12px;',
-      'line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",',
-      '"PingFang SC","Microsoft YaHei",sans-serif;border-radius:4px;cursor:pointer;',
-      'z-index:2147483000;text-align:center;padding:4px;box-sizing:border-box;',
-      'backdrop-filter:blur(1px);}',
-      '.faychi-mask-overlay:hover{background:rgba(15,32,55,.92);color:#e2e8f0;}'
+      '.faychi-mask-overlay{position:absolute;inset:0;display:flex;flex-direction:column;',
+      'align-items:center;justify-content:center;gap:6px;background:rgba(15,32,55,.82);',
+      'color:#cbd5e1;font-size:12px;line-height:1.4;font-family:-apple-system,BlinkMacSystemFont,',
+      '"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;border-radius:4px;',
+      'z-index:2147483000;text-align:center;padding:6px;box-sizing:border-box;}',
+      '.faychi-mask-overlay.faychi-blur{background:rgba(15,32,55,.35);backdrop-filter:blur(7px);',
+      '-webkit-backdrop-filter:blur(7px);}',
+      '.faychi-mask-tip{cursor:pointer;}',
+      '.faychi-mask-tip:hover{color:#e2e8f0;}',
+      '.faychi-fp-btn{cursor:pointer;border:1px solid rgba(148,163,184,.55);',
+      'background:rgba(148,163,184,.18);color:#cbd5e1;font-size:11px;line-height:1;',
+      'padding:3px 9px;border-radius:4px;font-family:inherit;z-index:2147483001;}',
+      '.faychi-fp-btn:hover{background:rgba(148,163,184,.34);color:#f1f5f9;}'
     ].join('');
     (document.head || document.documentElement).appendChild(style);
   }
 
-  function applyMask(el, strength) {
+  // 生成「误屏蔽」按钮：点击后立即恢复该元素并写入豁免表
+  function buildFpButton(el) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'faychi-fp-btn';
+    btn.setAttribute('data-faychi-owned', 'fp');
+    btn.textContent = F.t('content.falsePositive');
+    btn.title = F.t('content.falsePositiveTitle');
+    btn.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      const meta = el.__faychiMeta || {};
+      revealEl(el);
+      reportFeedback('false-positive', meta.hash, meta.text);
+    });
+    return btn;
+  }
+
+  function applyMask(el, strength, hash, text) {
     if (!el) return;
     unpreMask(el); // 若处于预遮罩状态，先移除临时遮罩
     if (maskedEls.has(el) || el.hasAttribute('data-faychi-owned')) return;
     maskedEls.add(el);
     el.setAttribute('data-faychi-owned', strength);
+    el.__faychiMeta = { hash: hash || '', text: text || '' };
     if (!el.__faychiOrig) {
       el.__faychiOrig = { display: el.style.display, filter: el.style.filter, position: el.style.position };
     }
 
     if (strength === 'heavy') {
       el.style.display = 'none';
-    } else if (strength === 'medium') {
-      el.style.filter = 'blur(7px)';
-      el.style.cursor = 'pointer';
-      el.title = 'FaychiAI 已屏蔽 · 点击查看';
-      el.addEventListener('click', function once(ev) {
-        ev.stopPropagation();
-        el.style.filter = (el.__faychiOrig && el.__faychiOrig.filter) || '';
-        el.style.cursor = '';
-        el.removeAttribute('title');
-        el.removeAttribute('data-faychi-owned');
-        el.removeEventListener('click', once, true);
-      }, true);
+    } else if (REPLACED_TAGS.has(el.tagName)) {
+      // 替换元素无法承载遮罩层，改用滤镜模糊
+      el.style.filter = 'blur(12px)';
     } else {
       if (getComputedStyle(el).position === 'static') el.style.position = 'relative';
       const ov = document.createElement('div');
-      ov.className = 'faychi-mask-overlay';
+      ov.className = 'faychi-mask-overlay' + (strength === 'medium' ? ' faychi-blur' : '');
       ov.setAttribute('data-faychi-owned', 'overlay');
-      ov.textContent = 'FaychiAI 已屏蔽 · 点击查看';
-      el.appendChild(ov);
-      ov.addEventListener('click', function (ev) {
+      const tip = document.createElement('span');
+      tip.className = 'faychi-mask-tip';
+      tip.textContent = F.t('content.blockedTip');
+      tip.addEventListener('click', function (ev) {
         ev.stopPropagation();
         ev.preventDefault();
-        ov.remove();
-        el.removeAttribute('data-faychi-owned');
-        if (el.__faychiOrig) el.style.position = el.__faychiOrig.position;
+        revealEl(el);
       });
+      ov.appendChild(tip);
+      ov.appendChild(buildFpButton(el));
+      el.appendChild(ov);
     }
 
     flushStats();
   }
 
+  // 恢复单个元素到未屏蔽状态（点击查看 / 误屏蔽 / resetAll 共用）
+  function revealEl(el) {
+    if (!el || !maskedEls.has(el)) return;
+    maskedEls.delete(el);
+    el.style.cursor = '';
+    el.removeAttribute('title');
+    el.removeAttribute('data-faychi-owned');
+    if (el.__faychiOrig) {
+      el.style.display = el.__faychiOrig.display;
+      el.style.filter = el.__faychiOrig.filter;
+      el.style.position = el.__faychiOrig.position;
+    }
+    el.querySelectorAll(':scope > .faychi-mask-overlay').forEach(function (o) { o.remove(); });
+  }
+
+  // 上报用户反馈，并立即在本地生效（无需等待 storage 变更回调）
+  function reportFeedback(action, hash, text) {
+    if (!hash) return;
+    if (action === 'false-positive') {
+      exemptSet.add(hash);
+      forceMap.delete(hash);
+    } else if (action === 'should-block') {
+      forceMap.set(hash, settings.defaultStrength || 'medium');
+      exemptSet.delete(hash);
+    }
+    sendMessage({
+      type: 'feedback',
+      action: action,
+      hash: hash,
+      text: text || '',
+      strength: settings.defaultStrength || 'medium'
+    });
+  }
+
   function resetAll() {
+    if (vpObserver) { vpObserver.disconnect(); vpObserver = null; }
+    vpMap.clear();
     Array.from(pendingEls).forEach(unpreMask);
     pendingEls.clear();
-    maskedEls.forEach(function (el) {
-      if (!el || !el.isConnected) return;
-      if (el.__faychiOrig) {
-        el.style.display = el.__faychiOrig.display;
-        el.style.filter = el.__faychiOrig.filter;
-        el.style.position = el.__faychiOrig.position;
-      }
-      el.style.cursor = '';
-      el.removeAttribute('title');
-      el.removeAttribute('data-faychi-owned');
-      const overlays = el.querySelectorAll(':scope > .faychi-mask-overlay');
-      overlays.forEach(function (o) { o.remove(); });
+    Array.from(maskedEls).forEach(function (el) {
+      if (el && el.isConnected) revealEl(el);
     });
     maskedEls.clear();
     aiCache.clear();
@@ -461,6 +631,15 @@
 
   function processQueue() {
     moTimer = null;
+    // 清理已从 DOM 移除的待观察元素，避免观察器泄漏
+    if (vpMap.size) {
+      vpMap.forEach(function (cand, el) {
+        if (!el.isConnected) {
+          if (vpObserver) vpObserver.unobserve(el);
+          vpMap.delete(el);
+        }
+      });
+    }
     const batch = moQueue;
     moQueue = [];
     for (let i = 0; i < batch.length; i++) {

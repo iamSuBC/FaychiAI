@@ -1,9 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "FaychiAI",
-  "version": "0.3.0",
-  "description": "语义级浏览器内容过滤：一次设置、全网站生效，屏蔽剧透、焦虑、引战等干扰内容。",
-  "permissions": ["storage", "tabs"],
+  "default_locale": "zh_CN",
+  "name": "__MSG_extName__",
+  "version": "0.6.0",
+  "description": "__MSG_extDescription__",
+  "permissions": ["storage", "tabs", "contextMenus"],
   "host_permissions": ["<all_urls>"],
   "background": {
     "service_worker": "src/background/service-worker.js"
@@ -23,6 +24,12 @@
     }
   },
   "options_page": "src/options/options.html",
+  "web_accessible_resources": [
+    {
+      "resources": ["_locales/*/messages.json"],
+      "matches": ["<all_urls>"]
+    }
+  ],
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
@@ -32,7 +39,7 @@
         "src/content/content.js"
       ],
       "run_at": "document_idle",
-      "all_frames": false
+      "all_frames": true
     }
   ]
 }

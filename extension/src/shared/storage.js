@@ -39,7 +39,7 @@
   }
 
   function normalizeRule(rule) {
-    const type = rule.type === 'spoiler' ? 'ai' : (rule.type || 'keyword');
+    const type = rule.type === 'spoiler' || rule.type === 'nl' ? 'ai' : (rule.type || 'keyword');
     return {
       id: rule.id || F.uuid(),
       type: type,

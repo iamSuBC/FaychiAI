@@ -5,8 +5,10 @@ const F = globalThis.Faychi;
 const Storage = F.Storage;
 
 const AI_CACHE_PREFIX = 'faychi_ai_cache:';
-const AI_CACHE_TTL = 24 * 60 * 60 * 1000; // 跨页缓存 24 小时
+const AI_CACHE_TTL = 30 * 24 * 60 * 60 * 1000; // IndexedDB 持久缓存 30 天
 const AI_LOGS_MAX = 50;                   // 判定日志保留条数
+const FEEDBACK_MAX = 200;                 // 反馈流水保留条数
+const FB_MAP_MAX = 500;                   // 豁免/强屏表容量（FIFO 淘汰）
 const STRENGTH_ORDER = { light: 0, medium: 1, heavy: 2 };
 
 let statBuf = 0;
@@ -39,6 +41,55 @@ chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
       });
     return true;
   }
+
+  if (msg.type === 'feedback') {
+    handleFeedback(msg)
+      .then(function (r) { sendResponse(r || { ok: true }); })
+      .catch(function () { sendResponse({ ok: false }); });
+    return true;
+  }
+});
+
+// ---------- 右键菜单：屏蔽选中文本 ----------
+
+const MENU_BLOCK_SELECTION = 'faychi-block-selection';
+
+async function buildMenu() {
+  let title = 'Block selected text';
+  try {
+    const s = await Storage.getSettings();
+    await F.loadLang(s.language);
+    title = F.t('menu.blockSelection');
+  } catch (e) { /* ignore */ }
+  try {
+    chrome.contextMenus.removeAll(function () {
+      chrome.contextMenus.create({
+        id: MENU_BLOCK_SELECTION,
+        title: title,
+        contexts: ['selection']
+      });
+    });
+  } catch (e) { /* ignore */ }
+}
+
+chrome.runtime.onInstalled.addListener(buildMenu);
+chrome.runtime.onStartup.addListener(buildMenu);
+
+chrome.contextMenus.onClicked.addListener(function (info) {
+  if (info.menuItemId !== MENU_BLOCK_SELECTION) return;
+  const text = String(info.selectionText || '').replace(/\s+/g, ' ').trim();
+  if (!text) return;
+  // 选中的文本 → 关键词规则（全局生效，之后可在设置页编辑）
+  Storage.addRule({ type: 'keyword', pattern: text.slice(0, 80), strength: null })
+    .catch(function () { /* ignore */ });
+});
+
+chrome.storage.onChanged.addListener(function (changes, area) {
+  if (area !== 'local' || !changes[F.KEYS.SETTINGS]) return;
+  const v = changes[F.KEYS.SETTINGS];
+  const prev = v.oldValue && v.oldValue.language;
+  const next = v.newValue && v.newValue.language;
+  if (prev !== next) buildMenu(); // 界面语言变化后重建菜单标题
 });
 
 async function flushStats() {
@@ -65,15 +116,18 @@ async function classify(msg) {
     return (i + 1) + '. ' + r.pattern + aliasStr;
   });
 
-  // 规则签名参与缓存 key：规则内容变更后旧缓存自动失效
-  const rulesKey = hashStr(JSON.stringify(rules));
+  // 规则签名 + 置信度阈值参与缓存 key：任一变更后旧缓存自动失效
+  const minConf = (typeof ai.minConfidence === 'number') ? ai.minConfidence : 0;
+  const rulesKey = F.hashStr(JSON.stringify(rules) + '|' + minConf);
 
-  // L2 跨页缓存查询（chrome.storage.session，页面/标签页间共享）
-  const cacheKeys = texts.map(function (t) { return AI_CACHE_PREFIX + hashStr(t) + ':' + rulesKey; });
+  pruneCache(); // 每个 SW 生命周期清一次过期缓存（异步，不阻塞）
+
+  // L2 持久缓存查询（IndexedDB，浏览器重启后仍有效）
+  const cacheKeys = texts.map(function (t) { return AI_CACHE_PREFIX + F.hashStr(t) + ':' + rulesKey; });
   let cached = {};
   try {
-    cached = (await chrome.storage.session.get(cacheKeys)) || {};
-  } catch (e) { /* session 不可用时退化为直连 */ }
+    cached = (await idbGetMany(cacheKeys)) || {};
+  } catch (e) { /* IndexedDB 不可用时退化为直连 */ }
 
   const hits = new Map();       // idx -> strength|null
   const misses = [];            // 需送检的 idx
@@ -97,23 +151,29 @@ async function classify(msg) {
       const item = results[k];
       const ruleNos = (item && item.rules) || [];
       let best = null;
-      ruleNos.forEach(function (no) {
-        const r = rules[no - 1];
-        if (!r || !r.strength) return;
-        if (!best || STRENGTH_ORDER[r.strength] > STRENGTH_ORDER[best]) best = r.strength;
-      });
+      // 置信度低于阈值时不遮罩（模型未返回置信度时按命中处理，保持兼容）
+      const conf = item && item.confidence;
+      const confident = (conf === null || conf === undefined || conf >= minConf);
+      if (confident) {
+        ruleNos.forEach(function (no) {
+          const r = rules[no - 1];
+          if (!r || !r.strength) return;
+          if (!best || STRENGTH_ORDER[r.strength] > STRENGTH_ORDER[best]) best = r.strength;
+        });
+      }
       hits.set(i, best);
       toCache[cacheKeys[i]] = { s: best, t: now };
     });
-    try { await chrome.storage.session.set(toCache); } catch (e) { /* ignore */ }
+    try { await idbSetMany(toCache); } catch (e) { /* ignore */ }
   }
 
-  // 判定日志（最近 50 条，供 options 页排查误判）
+  // 判定日志（最近 50 条，供 options 页排查误判；含 hash 供「该屏蔽」反馈）
   const logs = texts.map(function (t, i) {
     const fromCache = cacheHitIdx.has(i);
     const s = hits.get(i);
     return {
       text: String(t).slice(0, 80),
+      hash: F.hashStr(t),
       hit: !!s,
       strength: s || '',
       src: fromCache ? 'cache' : 'ai',
@@ -159,9 +219,9 @@ async function askAI(slice, ruleLines, ai) {
         '  · 与目标无关，只是碰巧出现相同字词（用相关词判断是否同一对象）。\n\n' +
         '目标（序号从 1 开始）：\n' + ruleLines.join('\n') + '\n\n' +
         '待判定文本：\n' + slice.map(function (t, i) { return '[' + i + '] ' + t; }).join('\n') + '\n\n' +
-        '对每条文本，把命中的目标序号放入 matched 数组，未命中则为空数组。\n' +
+        '对每条文本，把命中的目标序号放入 matched 数组（未命中为空数组），并给出置信度 confidence（0~1 的小数）。\n' +
         '严格只输出如下 JSON，不要任何解释或代码块标记：\n' +
-        '{"results":[{"idx":0,"matched":[1]},{"idx":1,"matched":[]}]}'
+        '{"results":[{"idx":0,"matched":[1],"confidence":0.93},{"idx":1,"matched":[],"confidence":0.05}]}'
     }
   ]);
   let parsed = null;
@@ -173,13 +233,126 @@ async function askAI(slice, ruleLines, ai) {
   };
 }
 
-// 稳定短哈希（缓存 key 用，附长度降低碰撞）
-function hashStr(s) {
-  let h = 5381;
-  for (let i = 0; i < s.length; i++) {
-    h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+// ---------- IndexedDB 持久缓存（AI 判定结果，跨页面/跨会话保留） ----------
+
+const IDB_NAME = 'faychi_cache';
+const IDB_STORE = 'ai';
+let idbPromise = null;
+
+function idbOpen() {
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise(function (resolve, reject) {
+    let req;
+    try { req = indexedDB.open(IDB_NAME, 1); } catch (e) { reject(e); return; }
+    req.onupgradeneeded = function () {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE, { keyPath: 'k' });
+      }
+    };
+    req.onsuccess = function () { resolve(req.result); };
+    req.onerror = function () { reject(req.error); };
+  });
+  return idbPromise;
+}
+
+async function idbGetMany(keys) {
+  const db = await idbOpen();
+  return await new Promise(function (resolve, reject) {
+    const out = {};
+    const tx = db.transaction(IDB_STORE, 'readonly');
+    const store = tx.objectStore(IDB_STORE);
+    keys.forEach(function (k) {
+      const r = store.get(k);
+      r.onsuccess = function () {
+        const v = r.result;
+        if (v && v.k === k) out[k] = { s: v.s, t: v.t };
+      };
+    });
+    tx.oncomplete = function () { resolve(out); };
+    tx.onerror = function () { reject(tx.error); };
+  });
+}
+
+async function idbSetMany(map) {
+  const db = await idbOpen();
+  return await new Promise(function (resolve, reject) {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    const store = tx.objectStore(IDB_STORE);
+    Object.keys(map).forEach(function (k) {
+      store.put({ k: k, s: map[k].s, t: map[k].t });
+    });
+    tx.oncomplete = function () { resolve(); };
+    tx.onerror = function () { reject(tx.error); };
+  });
+}
+
+// 清理过期缓存（每个 SW 生命周期触发一次）
+let pruned = false;
+async function pruneCache() {
+  if (pruned) return;
+  pruned = true;
+  try {
+    const db = await idbOpen();
+    const cutoff = Date.now() - AI_CACHE_TTL;
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    const r = tx.objectStore(IDB_STORE).openCursor();
+    r.onsuccess = function () {
+      const cur = r.result;
+      if (!cur) return;
+      if (!cur.value || !cur.value.t || cur.value.t < cutoff) cur.delete();
+      cur.continue();
+    };
+  } catch (e) { /* ignore */ }
+}
+
+// ---------- 用户反馈闭环 ----------
+
+// action: 'false-positive'（误屏蔽→豁免表） | 'should-block'（该屏蔽→强制表）
+async function handleFeedback(msg) {
+  const hash = String(msg.hash || '');
+  if (!hash) return { ok: false };
+  const action = msg.action;
+  const now = Date.now();
+  const strength = msg.strength || 'medium';
+
+  const obj = await chrome.storage.local.get([F.KEYS.EXEMPT, F.KEYS.FORCE, F.KEYS.FEEDBACK]);
+  const exempt = (obj && obj[F.KEYS.EXEMPT]) || {};
+  const force = (obj && obj[F.KEYS.FORCE]) || {};
+
+  if (action === 'false-positive') {
+    exempt[hash] = { t: now, text: String(msg.text || '').slice(0, 80) };
+    delete force[hash]; // 与强制表互斥
+  } else if (action === 'should-block') {
+    force[hash] = { t: now, text: String(msg.text || '').slice(0, 80), strength: strength };
+    delete exempt[hash];
+  } else {
+    return { ok: false };
   }
-  return (h >>> 0).toString(36) + '_' + s.length.toString(36);
+
+  trimMap(exempt);
+  trimMap(force);
+
+  const flow = Array.isArray(obj[F.KEYS.FEEDBACK]) ? obj[F.KEYS.FEEDBACK] : [];
+  const entry = {
+    hash: hash, action: action,
+    text: String(msg.text || '').slice(0, 80),
+    strength: strength, time: now
+  };
+
+  await chrome.storage.local.set({
+    [F.KEYS.EXEMPT]: exempt,
+    [F.KEYS.FORCE]: force,
+    [F.KEYS.FEEDBACK]: [entry].concat(flow).slice(0, FEEDBACK_MAX)
+  });
+  return { ok: true };
+}
+
+function trimMap(map) {
+  const keys = Object.keys(map);
+  if (keys.length <= FB_MAP_MAX) return;
+  keys.sort(function (a, b) { return (map[a].t || 0) - (map[b].t || 0); });
+  keys.slice(0, keys.length - FB_MAP_MAX).forEach(function (k) { delete map[k]; });
 }
 
 async function appendAILogs(entries) {
@@ -226,7 +399,9 @@ function normalizeResults(parsed, len) {
   const pick = function (obj) {
     const idx = Number(obj.idx !== undefined ? obj.idx : obj.index);
     const rules = toIdxArray(obj.matched !== undefined ? obj.matched : obj.rules);
-    if (Number.isInteger(idx) && idx >= 0 && idx < len) out.push({ idx: idx, rules: rules });
+    let conf = Number(obj.confidence);
+    if (!isFinite(conf)) conf = null;
+    if (Number.isInteger(idx) && idx >= 0 && idx < len) out.push({ idx: idx, rules: rules, confidence: conf });
   };
 
   let list = null;

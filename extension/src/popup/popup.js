@@ -6,6 +6,7 @@
   const $ = function (id) { return document.getElementById(id); };
   const elEnabled = $('enabled');
   const elStrength = $('strength');
+  const elLanguage = $('language');
   const elPattern = $('newPattern');
   const elType = $('newType');
   const elAliases = $('newAliases');
@@ -32,6 +33,8 @@
 
   async function init() {
     settings = await Storage.getSettings();
+    await F.loadLang(settings.language);
+    F.applyI18n();
     render();
     refreshStats();
 
@@ -41,6 +44,12 @@
 
     elStrength.addEventListener('change', function () {
       Storage.updateSettings({ defaultStrength: elStrength.value });
+    });
+
+    elLanguage.addEventListener('change', function () {
+      Storage.updateSettings({ language: elLanguage.value }).then(function () {
+        location.reload(); // 语言变更后重载弹窗以应用新文案
+      });
     });
 
     elSiteSwitch.addEventListener('change', function () {
@@ -118,9 +127,10 @@
   function render() {
     elEnabled.checked = !!settings.enabled;
     elStrength.value = settings.defaultStrength;
+    elLanguage.value = settings.language || 'auto';
 
     const rules = settings.rules || [];
-    elCount.textContent = rules.length + ' 条';
+    elCount.textContent = F.t('popup.ruleCount', [String(rules.length)]);
     elEmpty.style.display = rules.length ? 'none' : 'block';
 
     elList.innerHTML = '';
@@ -139,17 +149,17 @@
       span.textContent = rule.pattern;
       span.title = rule.pattern;
       if (rule.aliases && rule.aliases.length) {
-        span.title = rule.pattern + '（别名：' + rule.aliases.join('、') + '）';
+        span.title = F.t('popup.aliasesTitle', [rule.pattern, rule.aliases.join('、')]);
       }
 
       const tag = document.createElement('span');
       tag.className = 'rule-tag';
-      tag.textContent = F.RULE_TYPES[rule.type] || rule.type;
+      tag.textContent = F.t(F.RULE_TYPES[rule.type] || rule.type);
 
       const del = document.createElement('button');
       del.className = 'rule-del';
       del.textContent = '×';
-      del.title = '删除';
+      del.title = F.t('common.delete');
       del.addEventListener('click', function () {
         Storage.removeRule(rule.id);
       });
@@ -164,10 +174,10 @@
     const ai = settings.ai || {};
     if (ai.enabled && ai.apiKey) {
       elAiStatus.className = 'ai-status';
-      elAiStatus.textContent = 'AI 语义识别已开启 · 模型 ' + (ai.model || '-');
+      elAiStatus.textContent = F.t('popup.aiOn', [ai.model || '-']);
     } else {
       elAiStatus.className = 'ai-status warn';
-      elAiStatus.textContent = 'AI 语义识别未配置，当前仅关键词/正则生效（可在设置中开启）';
+      elAiStatus.textContent = F.t('popup.aiOff');
     }
 
     renderScopeUI();
@@ -238,21 +248,21 @@
           host = u.hostname.replace(/^www\./, '');
           isWeb = true;
         } else if (u) {
-          host = u.protocol === 'chrome-extension:' ? '扩展内部页面'
-            : (u.protocol === 'file:' ? '本地文件' : '浏览器内部页面');
+          host = u.protocol === 'chrome-extension:' ? F.t('popup.pageInternal')
+            : (u.protocol === 'file:' ? F.t('popup.pageFile') : F.t('popup.pageBrowser'));
         }
       } catch (e) { host = ''; }
 
       if (!host) {
         elScopeStatus.className = 'scope-status off';
-        elScopeStatus.textContent = '无法读取当前页面地址，请在普通网页上打开弹窗';
+        elScopeStatus.textContent = F.t('popup.noUrl');
         elSiteRow.style.display = 'none';
         currentHost = '';
         return;
       }
       if (!isWeb) {
         elScopeStatus.className = 'scope-status';
-        elScopeStatus.textContent = '当前为' + host + '，无需屏蔽控制';
+        elScopeStatus.textContent = F.t('popup.nonWeb', [host]);
         elSiteRow.style.display = 'none';
         currentHost = '';
         return;
@@ -265,7 +275,7 @@
       elSiteHost.title = currentHost;
       elSiteSwitch.checked = active;
       elScopeStatus.className = 'scope-status' + (active ? '' : ' off');
-      elScopeStatus.textContent = active ? '当前站点已生效：' + currentHost : '当前站点已停用：' + currentHost;
+      elScopeStatus.textContent = active ? F.t('popup.siteActive', [currentHost]) : F.t('popup.siteInactive', [currentHost]);
     });
   }
 
